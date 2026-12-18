@@ -81,6 +81,46 @@ it('fails closed when the public process inventory cannot be queried', async () 
   expect(killed).toEqual([])
 })
 
+it('confirms cleanup when the owned processes are already absent even if CIM still lists them', async () => {
+  const { child } = fixture([{ pid: 424242, ppid: 1, createdAt: 950 }], { exited: true, osPresent: false })
+  const cleanup = stopOwnedProcess(child)
+  await vi.waitFor(() => expect(process.kill).toHaveBeenCalledWith(424242, 0))
+  await expect(cleanup).resolves.toBeUndefined()
+})
+
+it('kills a hung Windows cleanup script when its deadline expires', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  vi.spyOn(Date, 'now').mockReturnValue(1000)
+  vi.spyOn(process, 'kill').mockImplementation(() => true)
+  const child = Object.assign(new EventEmitter(), { pid: 424242, kill: vi.fn(), exitCode: 0, signalCode: null }) as unknown as ChildProcess
+  trackOwnedProcess(child, 900)
+  child.emit('exit', 0)
+  let command: { kill: () => void, emit: (event: string, code?: number) => void } | undefined
+  vi.mocked(spawn).mockImplementation(() => {
+    const task = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 999999,
+      exitCode: null, signalCode: null, kill: vi.fn(() => { task.signalCode = 'SIGKILL' }),
+    }) as unknown as ChildProcess & { signalCode: NodeJS.Signals | null }
+    command = { kill: () => vi.mocked(task.kill)(), emit: (event, code) => task.emit(event, code) }
+    return task
+  })
+  const cleanup = cleanOwnedProcessTree(child)
+  const killed = vi.fn()
+  vi.spyOn(process, 'kill').mockImplementation((pid, signal) => { if (pid === 999999 && signal === 'SIGKILL') killed(); return true })
+  await vi.waitFor(() => expect(command).toBeDefined())
+  vi.useFakeTimers()
+  try {
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(killed).toHaveBeenCalledOnce()
+    command!.emit('close', 1)
+    await expect(cleanup).rejects.toThrow('查询超时')
+  } finally {
+    vi.useRealTimers()
+    command!.emit('close', 1)
+    await cleanup.catch(() => {})
+  }
+})
+
 it('does not signal a Windows process without a carrier ownership record', async () => {
   fixture([])
   const child = { pid: 999999 } as ChildProcess

@@ -47,7 +47,7 @@ async function savedPort(file: string): Promise<number | undefined> {
   return Number(state.port)
 }
 /** Reserve briefly to check a bind; the official server remains the sole owner. */
-async function availablePort(port: number): Promise<number | undefined> {
+export async function availablePort(port: number): Promise<number | undefined> {
   return new Promise((resolve, reject) => {
     const probe = createServer()
     probe.once('error', (error: NodeJS.ErrnoException) => {
@@ -62,6 +62,18 @@ async function availablePort(port: number): Promise<number | undefined> {
   })
 }
 
+export const portProbe = { availablePort }
+
+/** Workspace teardown and socket release can outlive the owned process exit. */
+async function waitForPort(port: number, timeoutMs: number, probe: (port: number) => Promise<number | undefined>): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await probe(port) !== undefined) return true
+    if (Date.now() >= deadline) return false
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
+
 /** Existing Homes keep their origin; a conflicting owner is never stopped. */
 export async function prepareRuntimePort(home: string, userPatchFiles: string[], options: { preferredPort?: number, existingHome?: boolean } = {}): Promise<RuntimePort> {
   const preferredPort = options.preferredPort ?? 3080
@@ -73,12 +85,16 @@ export async function prepareRuntimePort(home: string, userPatchFiles: string[],
   const state = join(home, STATE_FILE)
   let port = await savedPort(state)
   if (port !== undefined) {
-    if (await availablePort(port) === undefined) throw new Error(`此工作区原有地址 ${HOST}:${port} 正被占用。请先关闭占用该地址的应用后重试；为保留页面数据，本次未切换地址，也未停止其他进程。`)
+    if (!await waitForPort(port, 5000, (value) => portProbe.availablePort(value))) throw new Error(`此工作区原有地址 ${HOST}:${port} 正被占用。请先关闭占用该地址的应用后重试；为保留页面数据，本次未切换地址，也未停止其他进程。`)
   } else {
-    port = await availablePort(preferredPort)
+    port = await portProbe.availablePort(preferredPort)
     // Before Home-owned records existed, this Desktop used 3080. Preserve
     // that origin for an existing Profile instead of hiding its localStorage.
-    if (port === undefined && options.existingHome) throw new Error(`已有工作区原地址 ${HOST}:${preferredPort} 正被占用。为保留页面数据，本次未切换地址，也未停止其他进程；请关闭占用该地址的应用后重试。`)
+    if (port === undefined && options.existingHome) {
+      if (!await waitForPort(preferredPort, 5000, (value) => portProbe.availablePort(value))) throw new Error(`已有工作区原地址 ${HOST}:${preferredPort} 正被占用。为保留页面数据，本次未切换地址，也未停止其他进程；请关闭占用该地址的应用后重试。`)
+      port = await portProbe.availablePort(preferredPort)
+      if (port === undefined) throw new Error(`已有工作区原地址 ${HOST}:${preferredPort} 正被占用。为保留页面数据，本次未切换地址，也未停止其他进程；请关闭占用该地址的应用后重试。`)
+    }
     port ??= await availablePort(0)
     if (port === undefined) throw new Error('无法为工作区分配本机端口，请稍后重试。')
     try {
@@ -88,7 +104,7 @@ export async function prepareRuntimePort(home: string, userPatchFiles: string[],
       // Another launch created this Home's origin while we probed. Reuse that
       // record; never replace it with a second origin chosen concurrently.
       port = await savedPort(state)
-      if (port === undefined || await availablePort(port) === undefined) throw new Error('此工作区正在由另一个启动操作使用，请关闭重复窗口后重试。')
+      if (port === undefined || await portProbe.availablePort(port) === undefined) throw new Error('此工作区正在由另一个启动操作使用，请关闭重复窗口后重试。')
     }
   }
   const patch = join(home, PATCH_FILE), temporary = `${patch}.${randomUUID()}`

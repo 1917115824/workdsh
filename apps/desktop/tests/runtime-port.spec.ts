@@ -2,12 +2,15 @@ import { createServer, type Server } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { load } from 'js-yaml'
+import * as runtimePort from '../src/runtime-port.ts'
 import { prepareRuntimePort, runtimePortConflict } from '../src/runtime-port.ts'
 
 const roots: string[] = [], servers: Server[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
+  runtimePort.portProbe.availablePort = runtimePort.availablePort
   await Promise.all(servers.splice(0).filter(server => server.listening).map(server => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))))
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
@@ -46,6 +49,23 @@ it('uses an available preferred port, but refuses to move a saved origin occupie
   await expect(prepareRuntimePort(directory, [], { preferredPort: 0 })).rejects.toThrow('未切换地址')
   expect(await readFile(join(directory, '.workdsh-loopback.json'), 'utf8')).toBe(state)
   expect(await (await fetch(`http://127.0.0.1:${probe}`)).text()).toBe('unrelated-host-retained')
+})
+
+it('waits briefly for the saved origin while the previous workspace releases its port', async () => {
+  const directory = await home()
+  await writeFile(join(directory, '.workdsh-loopback.json'), JSON.stringify({ version: 1, host: '127.0.0.1', port: 3080 }) + '\n')
+  const probe = vi.spyOn(runtimePort.portProbe, 'availablePort').mockResolvedValueOnce(undefined).mockResolvedValueOnce(3080)
+  await expect(prepareRuntimePort(directory, [], { preferredPort: 0 })).resolves.toMatchObject({ port: 3080 })
+  expect(probe.mock.calls.filter(args => args[0] === 3080).length).toBeGreaterThanOrEqual(2)
+})
+
+it('refuses to move a persistently occupied saved origin and leaves its record unchanged', async () => {
+  const directory = await home(), stateFile = join(directory, '.workdsh-loopback.json')
+  const state = JSON.stringify({ version: 1, host: '127.0.0.1', port: 3080 }) + '\n'
+  await writeFile(stateFile, state)
+  vi.spyOn(runtimePort.portProbe, 'availablePort').mockImplementation(async () => { await new Promise(resolve => setTimeout(resolve, 120)); return undefined })
+  await expect(prepareRuntimePort(directory, [], { preferredPort: 0 })).rejects.toThrow('未切换地址')
+  expect(await readFile(stateFile, 'utf8')).toBe(state)
 })
 
 it('gives independent Homes different available ports while both official origins are in use', async () => {

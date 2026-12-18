@@ -4167,6 +4167,8 @@ __metadata:
 "workdsh-desktop-workspace@workspace:.":
   version: 0.0.0-use.local
   resolution: "workdsh-desktop-workspace@workspace:."
+  dependencies:
+    electron: "npm:43.3.0"
   dependenciesMeta:
     electron:
       built: true

@@ -309,7 +309,11 @@ async function leaveWorkspace(): Promise<void> {
   await session?.authority?.close()
   session?.login.cancelRequests()
   const child = runtime
-  if (child) { await stopOwnedProcess(child); if (runtime === child) { runtime = undefined; runtimeStarting = false } }
+  if (child) {
+    try { await stopOwnedProcess(child) }
+    catch (error) { console.warn(`WorkDSH workspace cleanup was not confirmed: ${error instanceof Error ? error.message : String(error)}`) }
+    if (runtime === child) { runtime = undefined; runtimeStarting = false }
+  }
   enterprise = undefined
   rememberCommandSpace()
   if (session) {

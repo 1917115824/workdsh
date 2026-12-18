@@ -38,6 +38,11 @@ vi.mock('electron', async () => {
 
 it('enforces the packaged backend, uses explicitly installed enterprise identity, and clears locally despite remote logout failure', async () => {
   const root = mkdtempSync(join(tmpdir(), 'workdsh-lifecycle-')); state.userData = join(root, 'desktop')
+  state.stop.mockReset().mockResolvedValue(undefined)
+  state.logout.mockReset().mockResolvedValue(false)
+  state.verify.mockReset().mockResolvedValue(undefined)
+  state.closed.mockReset().mockResolvedValue(undefined)
+  state.logins.length = 0
   const resourcesDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
   Object.defineProperty(process, 'resourcesPath', { value: join(root, 'resources'), configurable: true })
   mkdirSync(join(root, 'resources')); mkdirSync(state.userData)
@@ -129,8 +134,11 @@ it('enforces the packaged backend, uses explicitly installed enterprise identity
     expect(dialog.showErrorBox).toHaveBeenCalledWith('本机已退出', expect.stringContaining('远端撤销尚未确认'))
     expect(readFileSync(join(home, 'retained'), 'utf8')).toBe('personal data')
     const personalEntry = state.windows[3]
+    state.stop.mockRejectedValueOnce(new Error('Windows 本机进程树清理超时'))
     personalEntry.webContents.emit('will-navigate', { preventDefault() {} }, 'workdsh://personal')
     await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2))
+    expect(dialog.showErrorBox).not.toHaveBeenCalledWith('进程清理未确认', expect.anything())
+    expect(dialog.showErrorBox).not.toHaveBeenCalledWith('暂时无法切换', expect.anything())
     expect(vi.mocked(spawn).mock.calls[1]?.[2]?.env?.DSH_HOME).toBe(home)
     app.emit('activate')
     expect(app.relaunch).not.toHaveBeenCalled()

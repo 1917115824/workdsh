@@ -43,5 +43,8 @@
     "dist:win-portable": "yarn workspace dsh-plugin-desktop dist:win-portable",
     "release:pack": "node scripts/package-desktop-release.mjs --source=local",
     "release:pack:published": "node scripts/package-desktop-release.mjs --source=published"
+  },
+  "devDependencies": {
+    "electron": "43.3.0"
   }
 }

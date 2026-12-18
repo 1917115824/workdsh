@@ -51,6 +51,9 @@ async function windowsCommand(script: string, timeoutMs: number): Promise<string
     const finish = (failure?: Error): void => {
       if (settled) return
       settled = true; clearTimeout(timer)
+      if (failure && task.pid && task.exitCode === null && task.signalCode === null) {
+        try { process.kill(task.pid, 'SIGKILL') } catch { /* The script may already have exited after the deadline. */ }
+      }
       failure ? reject(failure) : resolve(output.trim())
     }
     const timer = setTimeout(() => { task.kill(); finish(new Error('Windows 本机进程清理查询超时')) }, timeoutMs)
@@ -77,6 +80,10 @@ async function windowsTaskkill(row: WindowsProcessIdentity, timeoutMs: number): 
 function processMissing(pid: number): boolean {
   try { process.kill(pid, 0); return false } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
 }
+function ownedProcessesAbsent(state: Ownership): boolean {
+  if (!state.known.length && !processMissing(state.pid)) return false
+  return state.known.every(row => processMissing(row.pid))
+}
 async function cleanWindowsTree(child: ChildProcess): Promise<void> {
   const state = ownership.get(child)
   if (!state) throw new Error('Windows 本机进程缺少所有权记录，未停止未知进程')
@@ -88,7 +95,7 @@ async function cleanWindowsTree(child: ChildProcess): Promise<void> {
     const selected = selectOwnedWindowsProcesses(rows, state, state.known)
     for (const row of selected) if (!state.known.some(known => known.pid === row.pid && known.createdAt === row.createdAt)) state.known.push(row)
     if (state.known.length > 128) throw new Error('Windows 本机进程树超出安全清理范围')
-    if (!selected.length) {
+    if (!selected.length || ownedProcessesAbsent(state)) {
       const current = rows.find(row => row.pid === state.pid)
       if (current && (current.createdAt < state.startedAt || current.createdAt > state.registeredAt)) return // New generation, never ours.
       if (processMissing(state.pid)) return
